@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Detector de objetos</title>
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0a0a0f;
+      --surface: #12121a;
+      --border: #1e1e2e;
+      --accent: #00ffcc;
+      --accent2: #ff3cac;
+      --text: #e8e8f0;
+      --muted: #555570;
+      --glow: 0 0 30px rgba(0,255,204,0.25);
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Space Mono', monospace;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 2rem 1rem 4rem;
+      overflow-x: hidden;
+    }
+
+    /* Animated background grid */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(0,255,204,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,255,204,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .wrapper {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 900px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2rem;
+    }
+
+    /* HEADER */
+    header {
+      text-align: center;
+      padding-top: 1rem;
+    }
+
+    header .label {
+      font-family: 'Space Mono', monospace;
+      font-size: 0.7rem;
+      letter-spacing: 0.3em;
+      color: var(--accent);
+      text-transform: uppercase;
+      margin-bottom: 0.5rem;
+    }
+
+    header h1 {
+      font-family: 'Syne', sans-serif;
+      font-size: clamp(2rem, 6vw, 3.5rem);
+      font-weight: 800;
+      line-height: 1;
+      background: linear-gradient(135deg, #fff 0%, var(--accent) 60%, var(--accent2) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    /* SETUP BOX */
+    .setup-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.5rem 2rem;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .setup-box label {
+      font-size: 0.7rem;
+      letter-spacing: 0.2em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .setup-box input {
+      flex: 1;
+      min-width: 200px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 1rem;
+      color: var(--text);
+      font-family: 'Space Mono', monospace;
+      font-size: 0.8rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .setup-box input:focus {
+      border-color: var(--accent);
+    }
+
+    .setup-box input::placeholder { color: var(--muted); }
+
+    button {
+      background: var(--accent);
+      color: #000;
+      border: none;
+      border-radius: 8px;
+      padding: 0.75rem 1.5rem;
+      font-family: 'Syne', sans-serif;
+      font-weight: 700;
+      font-size: 0.9rem;
+      cursor: pointer;
+      letter-spacing: 0.05em;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+
+    button:hover { background: #00e6b8; transform: translateY(-1px); box-shadow: var(--glow); }
+    button:active { transform: translateY(0); }
+    button:disabled { background: var(--muted); color: var(--bg); cursor: not-allowed; transform: none; box-shadow: none; }
+
+    /* STATUS */
+    #status {
+      font-size: 0.75rem;
+      color: var(--muted);
+      letter-spacing: 0.1em;
+      min-height: 1.2em;
+      transition: color 0.3s;
+    }
+    #status.loading { color: var(--accent); animation: pulse 1s infinite; }
+    #status.ready { color: #00ffcc; }
+    #status.error { color: var(--accent2); }
+
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+    /* MAIN GRID */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.5rem;
+      width: 100%;
+    }
+
+    @media (max-width: 640px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 0.75rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .card-header .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      flex-shrink: 0;
+    }
+
+    .card-header span {
+      font-size: 0.65rem;
+      letter-spacing: 0.25em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    /* CAMERA */
+    .camera-wrap {
+      position: relative;
+      background: #000;
+      aspect-ratio: 4/3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #webcam-container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #webcam-container canvas {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover;
+      display: block;
+    }
+
+    .camera-placeholder {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.75rem;
+      color: var(--muted);
+    }
+
+    .camera-placeholder svg {
+      width: 48px; height: 48px;
+      opacity: 0.3;
+    }
+
+    .camera-placeholder p {
+      font-size: 0.7rem;
+      letter-spacing: 0.1em;
+      text-align: center;
+    }
+
+    /* Scan line overlay */
+    .camera-wrap::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.08) 2px,
+        rgba(0,0,0,0.08) 4px
+      );
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* GESTURE PANEL */
+    .gesture-card .card-body {
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    /* Top gesture */
+    .top-gesture {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      text-align: center;
+      margin-bottom: 0.25rem;
+    }
+
+    .top-gesture .gesture-name {
+      font-family: 'Syne', sans-serif;
+      font-size: clamp(1.4rem, 4vw, 2rem);
+      font-weight: 800;
+      color: var(--accent);
+      letter-spacing: -0.01em;
+      line-height: 1.1;
+      text-shadow: 0 0 20px rgba(0,255,204,0.4);
+      transition: all 0.2s;
+      min-height: 1.2em;
+      word-break: break-word;
+    }
+
+    .top-gesture .confidence-big {
+      font-size: 0.7rem;
+      color: var(--muted);
+      margin-top: 0.3rem;
+      letter-spacing: 0.15em;
+    }
+
+    /* Bar items */
+    .gesture-item {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+    }
+
+    .gesture-item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .gesture-item-name {
+      font-size: 0.7rem;
+      letter-spacing: 0.05em;
+      color: var(--text);
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+      max-width: 70%;
+    }
+
+    .gesture-item-pct {
+      font-size: 0.65rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bar-track {
+      height: 4px;
+      background: var(--border);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+      border-radius: 99px;
+      transition: width 0.15s ease-out;
+      width: 0%;
+    }
+
+    /* DETECTED badge */
+    .detected-badge {
+      display: inline-block;
+      background: rgba(0,255,204,0.1);
+      border: 1px solid rgba(0,255,204,0.3);
+      color: var(--accent);
+      font-size: 0.6rem;
+      letter-spacing: 0.2em;
+      padding: 0.2rem 0.5rem;
+      border-radius: 4px;
+      text-transform: uppercase;
+    }
+
+    .idle-msg {
+      font-size: 0.7rem;
+      color: var(--muted);
+      text-align: center;
+      padding: 1.5rem 0;
+      letter-spacing: 0.1em;
+    }
+  </style>
+</head>
+<body>
+<div class="wrapper">
+
+  <header>
+    <div class="label">✦ Teachable Machine</div>
+    <h1>Detector de Gestos</h1>
+  </header>
+
+  <div class="setup-box">
+    <label>URL del modelo (desde Teachable Machine → Exportar)</label>
+    <div class="input-row">
+      <input type="text" id="model-url"
+        placeholder="https://teachablemachine.withgoogle.com/models/XXXXXXXX/"
+        value="./"/>
+      <button id="start-btn" onclick="init()">▶ Iniciar</button>
+    </div>
+    <div id="status">Ingresa la URL de tu modelo y presiona Iniciar.</div>
+  </div>
+
+  <div class="main-grid">
+
+    <!-- Camera card -->
+    <div class="card camera-card">
+      <div class="card-header">
+        <div class="dot"></div>
+        <span>Cámara en vivo</span>
+      </div>
+      <div class="camera-wrap">
+        <div id="webcam-container">
+          <div class="camera-placeholder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.889L15 14M3 8a2 2 0 012-2h10a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V8z"/>
+            </svg>
+            <p>La cámara aparecerá<br/>al iniciar el modelo</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Gesture card -->
+    <div class="card gesture-card">
+      <div class="card-header">
+        <div class="dot" style="background:var(--accent2);box-shadow:0 0 8px var(--accent2)"></div>
+        <span>Gesto detectado</span>
+      </div>
+      <div class="card-body">
+        <div class="top-gesture">
+          <div class="gesture-name" id="top-label">—</div>
+          <div class="confidence-big" id="top-conf">esperando cámara...</div>
+        </div>
+        <div id="label-container">
+          <div class="idle-msg">Las predicciones aparecerán aquí</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+</div>
+
+<script>
+  let model, webcam, maxPredictions;
+
+  async function init() {
+    const urlInput = document.getElementById('model-url').value.trim();
+    const btn = document.getElementById('start-btn');
+    const status = document.getElementById('status');
+
+    if (!urlInput) {
+      setStatus('Por favor ingresa la URL de tu modelo.', 'error');
+      return;
+    }
+
+    let modelURL = urlInput;
+    if (!modelURL.endsWith('/')) modelURL += '/';
+
+    const modelURL_full = modelURL + 'model.json';
+    const metadataURL = modelURL + 'metadata.json';
+    // Si es ruta local (./) no agrega slash extra
+
+    btn.disabled = true;
+    setStatus('Cargando modelo...', 'loading');
+
+    try {
+      model = await tmImage.load(modelURL_full, metadataURL);
+      maxPredictions = model.getTotalClasses();
+      setStatus('Iniciando cámara...', 'loading');
+
+      const flip = true;
+      webcam = new tmImage.Webcam(400, 300, flip);
+      await webcam.setup();
+      await webcam.play();
+
+      const container = document.getElementById('webcam-container');
+      container.innerHTML = '';
+      container.appendChild(webcam.canvas);
+
+      buildLabelUI();
+      setStatus('Modelo activo ✦', 'ready');
+      btn.textContent = '⏹ Detener';
+      btn.disabled = false;
+      btn.onclick = stop;
+
+      window.requestAnimationFrame(loop);
+    } catch (err) {
+      console.error(err);
+      setStatus('Error: ' + err.message, 'error');
+      btn.disabled = false;
+    }
+  }
+
+  function buildLabelUI() {
+    const container = document.getElementById('label-container');
+    container.innerHTML = '';
+    for (let i = 0; i < maxPredictions; i++) {
+      const item = document.createElement('div');
+      item.className = 'gesture-item';
+      item.innerHTML = `
+        <div class="gesture-item-row">
+          <span class="gesture-item-name" id="label-name-${i}">Clase ${i+1}</span>
+          <span class="gesture-item-pct" id="label-pct-${i}">0%</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" id="bar-${i}"></div></div>
+      `;
+      container.appendChild(item);
+    }
+  }
+
+  async function loop() {
+    if (!webcam) return;
+    webcam.update();
+    await predict();
+    window.requestAnimationFrame(loop);
+  }
+
+  async function predict() {
+    const prediction = await model.predict(webcam.canvas);
+
+    let topIdx = 0;
+    for (let i = 1; i < prediction.length; i++) {
+      if (prediction[i].probability > prediction[topIdx].probability) topIdx = i;
+    }
+
+    document.getElementById('top-label').textContent = prediction[topIdx].className;
+    document.getElementById('top-conf').textContent =
+      'Confianza: ' + (prediction[topIdx].probability * 100).toFixed(1) + '%';
+
+    for (let i = 0; i < prediction.length; i++) {
+      const pct = (prediction[i].probability * 100).toFixed(1);
+      const nameEl = document.getElementById('label-name-' + i);
+      const pctEl = document.getElementById('label-pct-' + i);
+      const barEl = document.getElementById('bar-' + i);
+      if (nameEl) nameEl.textContent = prediction[i].className;
+      if (pctEl) pctEl.textContent = pct + '%';
+      if (barEl) barEl.style.width = pct + '%';
+    }
+  }
+
+  function stop() {
+    if (webcam) { webcam.stop(); webcam = null; }
+    model = null;
+    const container = document.getElementById('webcam-container');
+    container.innerHTML = `
+      <div class="camera-placeholder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.889L15 14M3 8a2 2 0 012-2h10a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V8z"/>
+        </svg>
+        <p>Cámara detenida</p>
+      </div>`;
+    document.getElementById('top-label').textContent = '—';
+    document.getElementById('top-conf').textContent = 'esperando cámara...';
+    document.getElementById('label-container').innerHTML = '<div class="idle-msg">Las predicciones aparecerán aquí</div>';
+    const btn = document.getElementById('start-btn');
+    btn.textContent = '▶ Iniciar';
+    btn.onclick = init;
+    setStatus('Detenido. Presiona Iniciar para volver a correr.', '');
+  }
+
+  function setStatus(msg, type) {
+    const el = document.getElementById('status');
+    el.textContent = msg;
+    el.className = type || '';
+  }
+</script>
+</body>
+</html>
